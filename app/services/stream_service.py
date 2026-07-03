@@ -1,10 +1,46 @@
 """Service for streaming audio with Redis caching."""
+import json
 import time
 import random
 import re
 from typing import Optional, Dict, Any, List
 import asyncio
 import yt_dlp
+
+# SECURITY: never log full headers/cookies — anything loaded from a browser
+# account JSON (User-Agent, Cookie, Authorization, X-Goog-AuthUser, x-origin)
+# is considered sensitive and must only appear inside ydl_opts, never in logs.
+_ACCOUNT_HEADER_ALLOWLIST = (
+    "User-Agent",
+    # NOTE: NO incluir "Cookie". Con cookies de sesión autenticada de YouTube,
+    # los player_clients ios_music/tv_embedded NO devuelven audio-only formats
+    # (caen a format 18 combinado o "Requested format is not available"). YouTube
+    # parece tratar la sesión autenticada como Premium/web y exige PO Tokens.
+    # `Authorization` (SAPISIDHASH) sí es seguro y mantiene el contexto de cuenta
+    # para rate-limiting sin romper la extracción de formats. ytmusicapi (search/
+    # browse) usa el JSON completo del account directamente y no se ve afectado.
+    "Authorization",
+    "X-Goog-AuthUser",
+    "x-origin",
+    "Accept-Language",
+)
+
+
+def _load_account_headers(account_path) -> Dict[str, str]:
+    """Load headers from a browser account JSON, filtered to the allowlist.
+
+    SECURITY: the returned dict contains sensitive values (cookies, auth
+    tokens). Callers MUST NOT log it. Returns {} on any IO/parse error so
+    the caller can fall back to the default UA without leaking file paths.
+    """
+    try:
+        with open(account_path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return {}
+        return {k: v for k, v in raw.items() if k in _ACCOUNT_HEADER_ALLOWLIST and isinstance(v, str)}
+    except Exception:
+        return {}
 
 from app.services.base_service import BaseService
 from app.core.config import get_settings
@@ -222,70 +258,185 @@ class StreamService(BaseService):
         try:
             video_url = f"https://www.youtube.com/watch?v={video_id}"
             
-            # Configuración de yt-dlp para OBTENER SOLO AUDIO (audio-only)
-            # Usar formato específico para audio-only sin video
-            ydl_opts = {
+            # Configuración BASE de yt-dlp para OBTENER SOLO AUDIO (audio-only).
+            # NOTE: http_headers se inyectan POR-ITERACIÓN del loop de rotación
+            # con los headers de la cuenta elegida (ver abajo). Nunca mutar este
+            # dict — cloná con dict(ydl_opts_base, http_headers=...) por cuenta.
+            # Fallback UA (android) se usa solo si la cuenta no trae User-Agent.
+            ydl_opts_base = {
                 'quiet': True,
                 'no_warnings': True,
-                # FORMA CORRECTA de obtener solo audio: usar formato específico
-                # 'bestaudio[ext=m4a]' = mejor audio en m4a
-                # '/bestaudio' = fallback a cualquier bestaudio
-                # '/bestaudio/best' = fallback final
+                # Formato preferido: audio-only m4a/webm. El `/best` final es fallback
+                # para casos raros donde solo hay combinado (formato 18).
                 'format': 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
                 'nocheckcertificate': True,
                 'extractor_args': {
                     'youtube': {
-                        'player_client': ['android'],  # Faster - android first
+                        # Player clients que devuelven audio-only (itag 140 m4a 129k)
+                        # sin requerir PO Token ni JS runtime.
+                        # IMPORTANTE: con browser cookies inyectadas como http_headers,
+                        # `web_embedded` y `web` rompen con KeyError(INNERTUBE_CONTEXT).
+                        # `ios_music` y `tv_embedded` son los únicos compatibles con
+                        # cookies + audio-only sin PO Token (testeado 2026-04).
+                        'player_client': ['ios_music', 'tv_embedded'],
                     }
-                },
-                'http_headers': {
-                    'User-Agent': 'com.google.android.youtube/19.02.39 (Linux; U; Android 13; en_US) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
                 },
                 'socket_timeout': 30,
                 'retries': 2,
                 'check_runtime': False,
                 'no_color': True,
-                'allow_unplayable_formats': True,
-                # Optimize for speed
-                'no_warnings': True,
-                'quiet': True,
+                # allow_unplayable_formats=False (default) evita aceptar formatos DRM
+                # (ej: cliente `tv`) que después tirarían 403 al cliente final.
             }
-            
-            def extract_info_with_retry(attempt: int = 0) -> Dict[str, Any]:
-                """Extract info with retry logic."""
+            _fallback_ua = (
+                'Mozilla/5.0 (X11; Linux x86_64; rv:115.0) Gecko/20100101 Firefox/115.0'
+            )
+
+            def extract_info_with_retry(opts: Dict[str, Any], attempt: int = 0) -> Dict[str, Any]:
+                """Extract info with retry logic (same-account retries for transient errors).
+
+                SECURITY: `opts` contains http_headers with cookies. Never log it.
+                """
                 try:
-                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
                         return ydl.extract_info(video_url, download=False)
                 except Exception as e:
                     error_str = str(e).lower()
-                    
+
                     # Errores recuperables que merecen retry
                     recoverable = any(keyword in error_str for keyword in [
                         'timeout', 'connection', 'network', 'temporary failure',
                         'unable to extract', 'rate', '429'
                     ])
-                    
+
                     if recoverable and attempt < self.MAX_RETRIES:
                         delay = self.BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
                         self.logger.warning(f"Retry {attempt + 1}/{self.MAX_RETRIES} for {video_id} after {delay:.1f}s: {str(e)}")
                         time.sleep(delay)
-                        return extract_info_with_retry(attempt + 1)
-                    
+                        return extract_info_with_retry(opts, attempt + 1)
+
                     self.logger.error(f"yt-dlp extraction error: {str(e)}")
                     raise
-            
+
             # Use dynamic semaphore based on accounts
             semaphore = await self._get_extraction_semaphore()
             async with semaphore:
-                # Track which account is being used for this specific extraction
+                # Rotate across browser accounts on 403/429 failures.
+                # Each iteration picks a DIFFERENT best-available account;
+                # failing accounts are marked rate-limited so get_best_account()
+                # skips them on subsequent picks.
                 from app.core.browser_client import get_browser_manager
                 manager = get_browser_manager()
-                account = manager.get_best_account()
-                if account: account.total_requests += 1
-                
-                info = await asyncio.to_thread(extract_info_with_retry)
-                
-                if account: account.mark_success()
+
+                MAX_ACCOUNT_ATTEMPTS = 3
+                tried_accounts: set = set()
+                info = None
+                last_exc: Optional[Exception] = None
+
+                for account_attempt in range(MAX_ACCOUNT_ATTEMPTS):
+                    account = manager.get_best_account()
+
+                    # If all accounts are rate-limited, stop — outer handler will
+                    # surface a proper RateLimitError / 503.
+                    if account is None:
+                        self.logger.error(
+                            f"No browser accounts available for {video_id} "
+                            f"(tried {len(tried_accounts)} so far)"
+                        )
+                        break
+
+                    # Avoid re-picking the same account in the same request.
+                    if account.name in tried_accounts:
+                        self.logger.warning(
+                            f"get_best_account returned already-tried account "
+                            f"{account.name}; aborting rotation for {video_id}"
+                        )
+                        break
+                    tried_accounts.add(account.name)
+
+                    if account_attempt > 0:
+                        self.logger.info(
+                            f"🔁 Rotating to account '{account.name}' "
+                            f"(attempt {account_attempt + 1}/{MAX_ACCOUNT_ATTEMPTS}) for {video_id}"
+                        )
+
+                    account.total_requests += 1
+
+                    # Build per-iteration ydl_opts with this account's headers.
+                    # SECURITY: never log full headers/cookies — only account.name.
+                    account_headers = await asyncio.to_thread(_load_account_headers, account.path)
+                    http_headers = {'User-Agent': _fallback_ua}
+                    http_headers.update(account_headers)
+                    ydl_opts = dict(ydl_opts_base, http_headers=http_headers)
+
+                    try:
+                        info = await asyncio.to_thread(extract_info_with_retry, ydl_opts)
+                        account.mark_success()
+                        last_exc = None
+                        break
+                    except Exception as e:
+                        last_exc = e
+                        err_low = str(e).lower()
+
+                        # 1) Invalid cookies / expired session — permanent mark.
+                        is_auth_expired = any(k in err_low for k in [
+                            'sign in to confirm',
+                            'sign in to ',
+                            'login required',
+                            'requires login',
+                            'private video and you are not signed in',
+                            'this video is private',
+                            'account cookies are no longer valid',
+                        ])
+                        # 2) Rate limit / auth rejected by YouTube (transient).
+                        # Includes 401 from API page download — yt-dlp emits this
+                        # when YouTube revokes the SAPISIDHASH/Authorization header
+                        # (typically after too many requests or token age). Treating
+                        # as rate-limit (5min cooldown) is correct because the cuenta
+                        # se recupera sola con el tiempo, no es invalid permanente.
+                        is_rl = any(k in err_low for k in [
+                            '429', 'rate-limit', 'rate limit', 'rate-limited',
+                            'too many requests', '403', 'forbidden',
+                            'session has been rate-limited',
+                            '401', 'unauthorized',
+                        ])
+
+                        if is_auth_expired:
+                            # SECURITY: log only account name + short reason, never headers.
+                            account.mark_invalid(reason="auth_expired")
+                            self.logger.warning(
+                                f"⛔ Account '{account.name}' marked INVALID "
+                                f"(cookies/session expired) on {video_id}"
+                            )
+                            # Try next account.
+                            continue
+                        elif is_rl:
+                            account.mark_rate_limited(duration=300)
+                            self.logger.warning(
+                                f"⚠️ Account '{account.name}' marked rate-limited "
+                                f"(5 min) after 403/429 on {video_id}"
+                            )
+                            # Try next account.
+                            continue
+                        else:
+                            # Non-auth / non-rate-limit error (network, video
+                            # unavailable, etc.). Don't penalize the account —
+                            # the problem isn't auth. Stop rotating.
+                            self.logger.info(
+                                f"Non-auth error on '{account.name}' for {video_id}: "
+                                f"{type(e).__name__}"
+                            )
+                            break
+
+                if info is None:
+                    # Re-raise the last exception so outer handler classifies it
+                    # (RateLimitError, ExternalServiceError, etc.).
+                    if last_exc is not None:
+                        raise last_exc
+                    raise ExternalServiceError(
+                        message="No hay cuentas disponibles para extraer el stream.",
+                        details={"video_id": video_id, "operation": "get_stream_url"}
+                    )
             
             # Buscar formato de audio
             audio_url = None

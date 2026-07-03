@@ -401,13 +401,13 @@ class BrowseService(BaseService):
             # Check if watch playlist has lyrics
             if not watch_playlist:
                 self.logger.info(f"No watch playlist for video: {video_id}")
-                return {"lyrics": None, "source": None, "error": "No lyrics available"}
+                return {"lyrics": None, "source": None, "available": False, "message": "Esta canción no tiene letras disponibles."}
             
             # Get the lyrics browse ID from the watch playlist
             lyrics_browse_id = watch_playlist.get('lyrics')
             if not lyrics_browse_id:
                 self.logger.info(f"No lyrics browse ID for video: {video_id}")
-                return {"lyrics": None, "source": None, "error": "No lyrics available"}
+                return {"lyrics": None, "source": None, "available": False, "message": "Esta canción no tiene letras disponibles."}
             
             # Now get the actual lyrics
             result = await self._call_ytmusic(self.ytmusic.get_lyrics, lyrics_browse_id)
@@ -430,11 +430,26 @@ class BrowseService(BaseService):
             Lyrics dictionary.
         """
         self._log_operation("get_lyrics", browse_id=browse_id)
-        
+
+        no_lyrics_response = {
+            "lyrics": None,
+            "source": None,
+            "available": False,
+            "message": "Esta canción no tiene letras disponibles.",
+        }
+
         try:
             result = await self._call_ytmusic(self.ytmusic.get_lyrics, browse_id)
-            lyrics = result if result is not None else {}
+            if not result:
+                self.logger.info(f"No lyrics available for browse_id: {browse_id}")
+                return no_lyrics_response
             self.logger.info(f"Retrieved lyrics for: {browse_id}")
-            return lyrics
+            if isinstance(result, dict):
+                result.setdefault("available", True)
+            return result
         except Exception as e:
-            raise self._handle_ytmusic_error(e, f"obtener letras {browse_id}")
+            # ytmusicapi puede lanzar excepción cuando el browse_id no es tipo lyrics
+            # (ej: si pasaron un video_id en vez de browse_id) o cuando no hay letras.
+            # Devolvemos respuesta graceful en vez de 502.
+            self.logger.info(f"No lyrics for {browse_id}: {e}")
+            return no_lyrics_response

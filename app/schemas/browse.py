@@ -31,7 +31,9 @@ class ArtistResponse(BaseModel):
     albums: Optional[Dict[str, Any]] = Field(None, description="Albums")
     singles: Optional[Dict[str, Any]] = Field(None, description="Singles")
     videos: Optional[Dict[str, Any]] = Field(None, description="Videos")
-    related: Optional[List[Dict[str, Any]]] = Field(None, description="Related artists")
+    # ytmusicapi devuelve `related` como dict {browseId, results: [...]} en vez de list.
+    # Usamos Dict para aceptar la forma wrapped actual sin romper el contract.
+    related: Optional[Dict[str, Any]] = Field(None, description="Related artists (wrapped: browseId/results)")
 
 
 class ArtistAlbumItem(BaseModel):

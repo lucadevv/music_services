@@ -19,6 +19,8 @@ class BrowserAccountInfo(BaseModel):
     error_count: int = Field(..., description="Número de errores consecutivos")
     rate_limited_until: Optional[float] = Field(None, description="Timestamp UNIX cuando expira el rate limit")
     last_used: float = Field(..., description="Timestamp UNIX del último uso")
+    invalid: bool = Field(False, description="Indica si la sesión/cookies están permanentemente inválidas")
+    invalid_reason: Optional[str] = Field(None, description="Motivo por el que la cuenta fue marcada como inválida")
 
 
 class BrowserListResponse(BaseModel):

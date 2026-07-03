@@ -165,111 +165,58 @@ async def get_cached_values_batch(keys: list[str]) -> dict[str, Optional[Any]]:
     """
     Get multiple cached values in ONE Redis call using MGET.
     Returns dict of key -> value (or None if not found/expired).
-    
+
+    Relies on Redis native TTL: if MGET returns a value, it has not expired.
+    Each key's TTL was set individually by `set_cached_value` (per-URL TTL
+    derived from the YouTube `expire=` query param in stream_service).
+
     Args:
         keys: List of cache keys to fetch
-        
+
     Returns:
         Dict mapping key to cached value (None if not found or expired)
     """
     if not settings.CACHE_ENABLED or not keys:
         return {}
-    
+
     try:
         client = await get_redis_client()
-        
-        # Get timestamp keys for TTL checking
-        timestamp_keys = [f"{key}:timestamp" for key in keys]
-        
-        # Single MGET for all values and timestamps
+
+        # Single MGET — Redis native TTL already enforces per-key expiry.
         values = await client.mget(keys)
-        timestamps = await client.mget(timestamp_keys)
-        
+
         result = {}
-        current_time = time.time()
-        
-        for i, key in enumerate(keys):
-            value = values[i]
-            timestamp_str = timestamps[i]
-            
+        for key, value in zip(keys, values):
             if value is None:
                 result[key] = None
                 continue
-            
-            # Check if expired
-            if timestamp_str:
-                try:
-                    timestamp = float(timestamp_str)
-                    # Default TTL for stream URLs is 5 hours (18000s)
-                    ttl = 18000
-                    if (current_time - timestamp) >= ttl:
-                        result[key] = None
-                        continue
-                except (ValueError, TypeError):
-                    pass
-            
             try:
                 result[key] = json.loads(value)
             except (json.JSONDecodeError, TypeError):
                 result[key] = value
-        
+
         return result
     except Exception as e:
         logger.warning(f"Error getting cached values batch: {e}")
         return {key: None for key in keys}
 
 
-async def get_cached_values_batch_with_ttl(keys: list[str], ttl: int = 18000) -> dict[str, Optional[Any]]:
+async def get_cached_values_batch_with_ttl(keys: list[str], ttl: Optional[int] = None) -> dict[str, Optional[Any]]:
     """
-    Get multiple cached values with custom TTL.
-    
+    Get multiple cached values. TTL is enforced natively by Redis per-key;
+    the `ttl` parameter is kept for backward compatibility but ignored —
+    each value's real TTL was set individually at write time (see
+    `_cache_stream_url` in stream_service, which derives TTL from the
+    YouTube `expire=` param with a 15-min safety margin).
+
     Args:
         keys: List of cache keys to fetch
-        ttl: TTL in seconds (default 5 hours for stream URLs)
-        
+        ttl: Deprecated. Kept only for backward compat; Redis native TTL wins.
+
     Returns:
-        Dict mapping key to cached value
+        Dict mapping key to cached value (None if not found or expired)
     """
-    if not settings.CACHE_ENABLED or not keys:
-        return {}
-    
-    try:
-        client = await get_redis_client()
-        
-        timestamp_keys = [f"{key}:timestamp" for key in keys]
-        
-        values = await client.mget(keys)
-        timestamps = await client.mget(timestamp_keys)
-        
-        result = {}
-        current_time = time.time()
-        
-        for i, key in enumerate(keys):
-            value = values[i]
-            timestamp_str = timestamps[i]
-            
-            if value is None:
-                result[key] = None
-                continue
-            
-            if timestamp_str:
-                try:
-                    timestamp = float(timestamp_str)
-                    if (current_time - timestamp) >= ttl:
-                        result[key] = None
-                        continue
-                except (ValueError, TypeError):
-                    pass
-            
-            try:
-                result[key] = json.loads(value)
-            except (json.JSONDecodeError, TypeError):
-                result[key] = value
-        
-        return result
-    except Exception as e:
-        logger.warning(f"Error getting cached values batch with TTL: {e}")
-        return {key: None for key in keys}
+    return await get_cached_values_batch(keys)
 
 
 async def delete_cached_key(key: str) -> bool:

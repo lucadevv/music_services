@@ -29,7 +29,10 @@ class Settings(BaseSettings):
     
     CACHE_ENABLED: bool = True
     CACHE_BACKEND: str = "memory"
-    CACHE_TTL: int = 300
+    # Default TTL for @cache_result() when no explicit ttl is passed.
+    # All current callers pass an explicit ttl (verified 2026-04), but this
+    # default is a safer fallback than 5 min to avoid silent under-caching.
+    CACHE_TTL: int = 1800
     CACHE_MAX_SIZE: int = 1000
     
     REDIS_HOST: str = "localhost"

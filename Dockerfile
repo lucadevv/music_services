@@ -25,11 +25,13 @@ RUN pip install --no-cache-dir --upgrade pip && \
 FROM python:3.11-slim AS production
 
 # Install runtime dependencies only
+# nodejs: required by yt-dlp for signature/n-challenge solving (YouTube 2024+ protections)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ffmpeg \
     git \
     netcat-openbsd \
+    nodejs \
     && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user for security
@@ -45,9 +47,11 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 # Copy application code
 COPY --chown=appuser:appuser . .
 
-# Create necessary directories with proper permissions
-RUN mkdir -p /app/browser /app/data && \
-    chown -R appuser:appuser /app/browser /app/data
+# Create necessary directories with proper permissions.
+# /home/appuser is needed by yt-dlp for its sig/n-challenge JS cache
+# (see https://github.com/yt-dlp/yt-dlp cache module).
+RUN mkdir -p /app/browser /app/data /home/appuser/.cache && \
+    chown -R appuser:appuser /app/browser /app/data /home/appuser
 
 # Switch to non-root user
 USER appuser

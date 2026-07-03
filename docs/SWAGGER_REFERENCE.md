@@ -1,164 +1,137 @@
 # Swagger Reference (Endpoints + Schemas)
 
-This document is a quick human-readable reference for the generated Swagger/OpenAPI spec in `openapi.json`.
+Referencia rápida del spec generado (`/openapi.json`).
 
 ## Source of truth
 
-- JSON spec: `openapi.json`
-- Interactive docs: `/docs`
-- Alternative docs: `/redoc`
+- JSON spec: `/openapi.json`
+- YAML spec: `/openapi.yaml`
+- Swagger UI: `/docs`
+- ReDoc: `/redoc`
 
 ## Authentication model
 
-- Music endpoints (`/search`, `/browse`, `/explore`, `/playlists`, `/watch`, `/stream/{video_id}`, `/stream/proxy/{video_id}`, `/stream/batch`, `/podcasts`) require:
-  - `Authorization: Bearer <api_key>`
-- Admin endpoints (`/auth/*`, `/api-keys/*`, `/stats/*`, `/stream/cache*`, `/stream/status/*`) require:
-  - `X-Admin-Key: <ADMIN_SECRET_KEY>`
+El servicio expone dos esquemas de seguridad (asignados por prefijo en `custom_openapi`):
+
+- **`BearerAuth`** — `Authorization: Bearer <api_key>` — se aplica a todo `/api/v1/music/*`.
+- **`AdminKey`** — `X-Admin-Key: <ADMIN_SECRET_KEY>` — se aplica a todo `/api/v1/admin/*`.
+
+Los únicos endpoints sin security son `/`, `/health`, `/docs`, `/openapi.json`, `/openapi.yaml`.
 
 ## Endpoint inventory
 
-### General
+### General (sin auth)
+
 - `GET /`
 - `GET /health`
 
-### API Keys (Admin)
-- `POST /api/v1/api-keys/`
-- `GET /api/v1/api-keys/`
-- `GET /api/v1/api-keys/{key_id}`
-- `PATCH /api/v1/api-keys/{key_id}`
-- `DELETE /api/v1/api-keys/{key_id}`
-- `POST /api/v1/api-keys/verify`
+### Music — Search (`/api/v1/music/search`)
 
-### Auth (Admin)
-- `POST /api/v1/auth/browser/from-url`
-- `POST /api/v1/auth/browser/from-headers`
-- `GET /api/v1/auth/browser`
-- `DELETE /api/v1/auth/browser/{account_name}`
-- `POST /api/v1/auth/browser/test`
-- `GET /api/v1/auth/status`
-- `POST /api/v1/auth/api-keys`
-- `GET /api/v1/auth/api-keys`
-- `GET /api/v1/auth/api-keys/{key_id}`
-- `PATCH /api/v1/auth/api-keys/{key_id}`
-- `DELETE /api/v1/auth/api-keys/{key_id}`
-- `POST /api/v1/auth/api-keys/verify`
+- `GET /api/v1/music/search/` — query **`q`** (obligatorio); respuesta con `items` + `pagination` + `query`
+- `GET /api/v1/music/search/suggestions` — `q` obligatorio, `detailed` opcional
 
-### Browse
-- `GET /api/v1/browse/home`
-- `GET /api/v1/browse/artist/{channel_id}/albums`
-- `GET /api/v1/browse/album/{album_id}`
-- `GET /api/v1/browse/album/{album_id}/browse-id`
-- `GET /api/v1/browse/song/{video_id}`
-- `GET /api/v1/browse/song/{video_id}/related`
-- `GET /api/v1/browse/lyrics/{browse_id}`
-- `GET /api/v1/browse/lyrics-by-video/{video_id}`
+### Music — Browse (`/api/v1/music/browse`)
 
-### Explore
-- `GET /api/v1/explore/`
-- `GET /api/v1/explore/charts`
-- `GET /api/v1/explore/moods`
-- `GET /api/v1/explore/moods/{params}`
-- `GET /api/v1/explore/category/{category_params}`
+- `GET /api/v1/music/browse/home`
+- `GET /api/v1/music/browse/artist/{channel_id}` — `related` es dict `{browseId, results[]}` (nuevo shape)
+- `GET /api/v1/music/browse/artist/{channel_id}/albums`
+- `GET /api/v1/music/browse/album/{album_id}`
+- `GET /api/v1/music/browse/album/{album_id}/browse-id`
+- `GET /api/v1/music/browse/song/{video_id}`
+- `GET /api/v1/music/browse/song/{video_id}/related`
+- `GET /api/v1/music/browse/lyrics/{browse_id}` — 200 OK aún sin letras (shape graceful con `available: false`)
+- `GET /api/v1/music/browse/lyrics-by-video/{video_id}` — idem graceful
 
-### Search
-- `GET /api/v1/search/` — query param **`q`** (not `query`); response is **`items` + `pagination` + `query`**
-- `GET /api/v1/search/suggestions` — `q` required; optional **`detailed`** for ytmusicapi-shaped suggestion objects
-- `DELETE /api/v1/search/suggestions` — body: **`suggestions` + optional `indices`**, or **`query`**, or query param **`q`**
+### Music — Explore (`/api/v1/music/explore`)
 
-### Playlists
-- `GET /api/v1/playlists/{playlist_id}`
+- `GET /api/v1/music/explore/`
+- `GET /api/v1/music/explore/moods`
+- `GET /api/v1/music/explore/moods/{params}`
+- `GET /api/v1/music/explore/charts`
 
-### Watch
-- `GET /api/v1/watch/`
+### Music — Playlists (`/api/v1/music/playlists`)
 
-### Stream
-- `GET /api/v1/stream/{video_id}`
-- `POST /api/v1/stream/batch`
-- `GET /api/v1/stream/proxy/{video_id}`
+- `GET /api/v1/music/playlists/{playlist_id}`
 
-### Podcasts
-- `GET /api/v1/podcasts/{browse_id}` — podcast (`get_podcast`); optional `limit` query
-- `GET /api/v1/podcasts/episode/{browse_id}`
-- `GET /api/v1/podcasts/channel/{channel_id}` — **`get_channel` only** (no limit query)
-- `GET /api/v1/podcasts/channel/{channel_id}/episodes` — optional **`params`** (`episodes.params` from channel response)
-- ~~`GET /api/v1/podcasts/episodes/{browse_id}/playlist`~~ — ⚠️ **DEPRECATED** — use `/podcasts/channel/{channel_id}` instead
+### Music — Watch (`/api/v1/music/watch`)
 
-### Stats (Admin)
-- `GET /api/v1/stats/stats`
+- `GET /api/v1/music/watch/` — requiere `video_id` o `playlist_id`
 
-### Stream Cache (Admin)
-- `GET /api/v1/stream/cache/stats`
-- `DELETE /api/v1/stream/cache`
-- `GET /api/v1/stream/cache/info/{video_id}`
-- `DELETE /api/v1/stream/cache/{video_id}`
-- `GET /api/v1/stream/status/{video_id}`
+### Music — Stream (`/api/v1/music/stream`)
+
+> El `streamUrl` devuelto es audio-only m4a (~129 kbps, itag 140). Cache 5h con refetch automático en 403.
+
+- `GET /api/v1/music/stream/{video_id}`
+- `GET /api/v1/music/stream/batch?ids=<csv>` — parámetro se llama **`ids`** (alias), máx 50
+- `GET /api/v1/music/stream/proxy/{video_id}` — StreamingResponse
+
+### Music — yt-dlp (`/api/v1/music/ytdlp`)
+
+- `GET /api/v1/music/ytdlp/extract?url=...`
+- `POST /api/v1/music/ytdlp/extract` (body JSON)
+
+### Admin — API Keys (`/api/v1/admin/api-keys`)
+
+- `POST   /api/v1/admin/api-keys/`
+- `GET    /api/v1/admin/api-keys/`
+- `GET    /api/v1/admin/api-keys/{key_id}`
+- `PATCH  /api/v1/admin/api-keys/{key_id}`
+- `DELETE /api/v1/admin/api-keys/{key_id}`
+
+### Admin — Auth (`/api/v1/admin/auth`)
+
+Browser accounts:
+- `POST   /api/v1/admin/auth/browser/from-headers`
+- `GET    /api/v1/admin/auth/browser`
+- `DELETE /api/v1/admin/auth/browser/{account_name}`
+- `POST   /api/v1/admin/auth/browser/{account_name}/reactivate`
+- `POST   /api/v1/admin/auth/browser/test`
+- `GET    /api/v1/admin/auth/status`
+
+API keys (mirror del sub-router api-keys):
+- `POST   /api/v1/admin/auth/api-keys`
+- `GET    /api/v1/admin/auth/api-keys`
+- `GET    /api/v1/admin/auth/api-keys/{key_id}`
+- `PATCH  /api/v1/admin/auth/api-keys/{key_id}`
+- `DELETE /api/v1/admin/auth/api-keys/{key_id}`
+
+### Admin — Stats (`/api/v1/admin/stats`)
+
+- `GET /api/v1/admin/stats/stats` (doble `stats` intencional: prefijo + endpoint)
+- `GET /api/v1/admin/stats/cache-manager`
+
+### Admin — Cache (`/api/v1/admin/cache`)
+
+- `GET    /api/v1/admin/cache/stats`
+- `DELETE /api/v1/admin/cache/clear`
+- `GET    /api/v1/admin/cache/info/{video_id}`
+- `DELETE /api/v1/admin/cache/{video_id}`
+- `GET    /api/v1/admin/cache/status/{video_id}`
 
 ## Schema inventory (`components.schemas`)
 
-- `APIKeyCreate`
-- `APIKeyListResponse`
-- `APIKeyResponse`
-- `APIKeyUpdate`
-- `APIKeyVerifyResponse`
-- `AlbumBrowseIdResponse`
-- `AlbumResponse`
-- `AlbumTrack`
-- `ArtistAlbumsResponse`
-- `AuthStatusResponse`
-- `BatchResultItem`
-- `BatchSummary`
-- `BrowserAccountInfo`
-- `BrowserAddResponse`
-- `BrowserListResponse`
-- `BrowserTestResponse`
-- `CacheClearResponse`
-- `CacheDeleteInfo`
-- `CacheDeleteResponse`
-- `CacheInfoResponse`
-- `CacheMetadataInfo`
-- `CacheStatsResponse`
-- `ChartsResponse`
-- `ChartsTrack`
-- `ErrorDetailItem`
-- `ErrorDetails`
-- `ErrorResponse`
-- `ExploreResponse`
-- `HTTPValidationError`
-- `HomeResponse`
-- `LyricsResponse`
-- `MoodCategoriesResponse`
-- `MoodCategory`
-- `MoodPlaylist`
-- `MoodPlaylistsResponse`
-- `PlaylistResponse`
-- `PlaylistTrack`
-- `PodcastChannelResponse`
-- `PodcastEpisode`
-- `PodcastEpisodeResponse`
-- `PodcastResponse`
-- `RelatedSongItem`
-- `RelatedSongsResponse`
-- `SearchResponse` (`items`, `pagination`, `query`)
-- `SearchResult`
-- `SearchSuggestionsResponse`
-- `SearchSuggestionsDetailedResponse`
-- `RemoveSearchSuggestionsRequest`
-- `SongResponse`
-- `StatsResponse`
-- `StreamBatchResponse`
-- `StreamCacheStatusResponse`
-- `StreamUrlResponse`
-- `SuccessResponse`
-- `ValidationError`
-- `WatchPlaylistResponse`
-- `WatchTrack`
+Principales (ver `app/schemas/`):
 
-## How to refresh these docs
+- `APIKeyCreate`, `APIKeyResponse`, `APIKeyUpdate`, `APIKeyListResponse`, `APIKeyVerifyResponse`
+- `AlbumBrowseIdResponse`, `AlbumResponse`, `AlbumTrack`, `ArtistAlbumsResponse`, `ArtistResponse` (con `related: Dict`)
+- `AuthStatusResponse`, `BrowserAccountInfo` (con `invalid`/`invalid_reason`), `BrowserAddResponse`, `BrowserListResponse`, `BrowserTestResponse`
+- `BatchResultItem`, `BatchSummary`, `StreamBatchResponse`, `StreamUrlResponse` (audio-only m4a)
+- `CacheClearResponse`, `CacheDeleteResponse`, `CacheInfoResponse`, `CacheStatsResponse`, `StreamCacheStatusResponse`
+- `ChartsResponse`, `ChartItem`, `ExploreResponse`, `HomeResponse`
+- `ErrorResponse`, `ErrorDetails`, `ErrorDetailItem`, `HTTPValidationError`, `ValidationError`
+- `LyricsResponse` (con `extra="allow"`: permite `available`/`message` cuando no hay letras)
+- `MoodCategoriesResponse`, `MoodCategory`, `MoodPlaylistItem`, `MoodPlaylistsPaginatedResponse`
+- `PlaylistResponse`, `PlaylistTrack`, `PaginationMeta`
+- `RelatedSongItem`, `RelatedSongsResponse`
+- `SearchResponse` (`items` + `pagination` + `query`), `SearchSuggestionsResponse`, `SearchSuggestionsDetailedResponse`
+- `SongResponse`, `StatsResponse`, `SuccessResponse`
+- `WatchPlaylistResponse`, `WatchTrack`
+- `YtdlpRequest`, `YtdlpResponse`, `YtdlpFormat`
 
-From project root:
+## How to refresh
 
 ```bash
 curl -sS http://localhost:8000/openapi.json -o openapi.json
 ```
 
-Then update this Markdown if new paths or schemas are added.
+Actualizá este Markdown si se agregan nuevos paths o schemas.

@@ -35,19 +35,53 @@ class BrowserAccount:
         self.success_count = 0
         self.rate_limited_until = 0.0
         self.total_requests = 0
+        # Permanent-invalid flag: session/cookies expired or revoked.
+        # Cleared only via reactivate() (after admin refreshes the JSON file).
+        self.invalid = False
+        self.invalid_reason: Optional[str] = None
         # Semaphore to limit concurrent requests per account
         self.semaphore = asyncio.Semaphore(1) # Reduced to 1 for maximum stability
-    
+
     def is_available(self) -> bool:
         """Check if this account can be used."""
+        if self.invalid:
+            return False
         if time.time() < self.rate_limited_until:
             return False
         return True
-    
+
     def mark_rate_limited(self, duration: int = 300):
         """Mark this account as rate limited."""
         self.rate_limited_until = time.time() + duration
         logger.warning(f"Account {self.name} rate limited for {duration}s")
+
+    def mark_invalid(self, reason: str = "unknown"):
+        """Mark this account as permanently invalid (expired cookies / revoked session).
+
+        The account stays disabled until reactivate() is called (typically after
+        the admin refreshes the browser JSON file with new headers).
+
+        SECURITY: never log full headers/cookies — only the account name + reason.
+        """
+        self.invalid = True
+        self.invalid_reason = reason
+        logger.warning(
+            f"Account {self.name} marked INVALID (cookies/session expired). Reason: {reason}"
+        )
+
+    def reactivate(self):
+        """Clear the invalid flag so the account can be used again.
+
+        Intended to be called after the account's JSON file has been refreshed
+        with new cookies/headers by an administrator.
+        """
+        was_invalid = self.invalid
+        self.invalid = False
+        self.invalid_reason = None
+        self.error_count = 0
+        self.rate_limited_until = 0.0
+        if was_invalid:
+            logger.info(f"Account {self.name} reactivated")
     
     def mark_error(self):
         """Mark that this account had an error."""
@@ -170,6 +204,8 @@ class BrowserClientManager:
                 "total_requests": acc.total_requests,
                 "rate_limited_until": acc.rate_limited_until if not acc.is_available() else None,
                 "last_used": acc.last_used,
+                "invalid": acc.invalid,
+                "invalid_reason": acc.invalid_reason,
             }
             for acc in sorted_accs
         ]
